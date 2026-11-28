@@ -13,6 +13,7 @@ An [OpenCode](https://opencode.ai) plugin with a per-session todo list. The agen
 - Real-time updates over RPC.
 - Status-specific icons and colors, with aligned line wrapping.
 - `/todos` panel to view and clear the list.
+- Side panel in OpenCode Desktop too, backed by the same RPC list.
 
 ## Installation
 
@@ -96,16 +97,32 @@ Reads the current session's list.
 | --- | --- |
 | `src/rpc.ts` | RPC contract: `todo.list`, `todo.clear`, and the `todo.changed` event |
 | `src/index.ts` | Tools, storage, RPC, and automatic cleanup |
-| `src/tui.tsx` | Sidebar block and `/todos` panel |
+| `src/tui.tsx` | Sidebar block and `/todos` panel in the TUI |
+| `src/gui.tsx` | Side panel and `/todos` command in Desktop |
+| `dist/gui-experimental.cjs` | Generated CJS bundle for Desktop |
+
+## Desktop (OpenCode Desktop)
+
+The `/todos` slash command (or **Show todo list** in the command palette) opens a side panel with the
+session's list. The GUI reads and subscribes to the `todo` RPC, so no logic is duplicated from the TUI.
+The `gui-experimental.cjs` entrypoint in the profile's plugin directory only forwards the compiled bundle.
+
+After changing `src/gui.tsx`, rebuild and reload the plugin:
+
+```bash
+npm run build:gui
+# then: /reload in OpenCode (or restart the app if the GUI does not refresh)
+```
 
 ## Development
 
 ```bash
 npm install
 npx tsc --noEmit
+npm run build:gui
 ```
 
-Requirements: OpenCode's TUI plugin API and a Bun-compatible runtime, as specified in `package.json`.
+Requirements: OpenCode's TUI/GUI plugin API and a Bun-compatible runtime, as specified in `package.json`.
 
 ## License
 

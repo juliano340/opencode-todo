@@ -13,6 +13,7 @@ Plugin do [OpenCode](https://opencode.ai) com lista de tarefas por sessão. O ag
 - Atualização em tempo real por RPC.
 - Ícones e cores por status, com alinhamento nas quebras de linha.
 - Painel `/todos` para consultar e limpar a lista.
+- Painel lateral também no OpenCode Desktop (mesma lista, sincronizada por RPC).
 
 ## Instalação
 
@@ -96,16 +97,32 @@ Lê a lista atual da sessão.
 | --- | --- |
 | `src/rpc.ts` | Contrato RPC: `todo.list`, `todo.clear` e evento `todo.changed` |
 | `src/index.ts` | Ferramentas, storage, RPC e limpeza automática |
-| `src/tui.tsx` | Bloco na sidebar e painel `/todos` |
+| `src/tui.tsx` | Bloco na sidebar e painel `/todos` da TUI |
+| `src/gui.tsx` | Painel lateral e comando `/todos` no Desktop |
+| `dist/gui-experimental.cjs` | Bundle CJS gerado para o Desktop |
+
+## Desktop (OpenCode Desktop)
+
+O comando `/todos` (ou **Show todo list** na paleta) abre o painel lateral com a mesma lista da sessão.
+A GUI lê e assina o RPC `todo` — nenhuma lógica é duplicada em relação à TUI. O entrypoint
+`gui-experimental.cjs` no diretório de plugins do perfil apenas repassa o bundle compilado.
+
+Após alterar `src/gui.tsx`, recompile e recarregue o plugin:
+
+```bash
+npm run build:gui
+# depois: /reload no OpenCode (ou reinicie o app se a GUI não atualizar)
+```
 
 ## Desenvolvimento
 
 ```bash
 npm install
 npx tsc --noEmit
+npm run build:gui
 ```
 
-Requisitos: API de plugins da TUI do OpenCode e runtime compatível com Bun, conforme `package.json`.
+Requisitos: API de plugins da TUI/GUI do OpenCode e runtime compatível com Bun, conforme `package.json`.
 
 ## Licença
 
