@@ -1,5 +1,5 @@
 /** @jsxImportSource solid-js */
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import {
   Command,
   Panel,
@@ -10,8 +10,10 @@ import {
   type MountedSession,
   type PanelTab,
 } from "@opencode/plugin/gui"
+import { createNow } from "./clock.js"
 import { Todo } from "./rpc.js"
-import type { TodoItem, TodoStatus } from "./types.js"
+import { elapsed, formatDuration, listElapsed } from "./time.js"
+import type { TodoItem, TodoList, TodoStatus } from "./types.js"
 
 const MARK: Record<TodoStatus, string> = {
   pending: "•",
@@ -29,6 +31,7 @@ const MAX_RETRIES = 40
 const css = `
 .todo-panel { display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; font-size: 13px; }
 .todo-panel__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; }
+.todo-panel__total { margin-left: auto; opacity: 0.6; font-weight: 500; font-variant-numeric: tabular-nums; }
 .todo-panel__clear {
   border: 1px solid currentColor; border-radius: 5px; background: transparent; color: inherit;
   font: inherit; font-size: 12px; padding: 2px 8px; cursor: pointer; opacity: 0.8;
@@ -39,11 +42,17 @@ const css = `
 .todo-panel__mark { flex: 0 0 14px; font-weight: 700; }
 .todo-panel__row[data-status="completed"] { opacity: 0.55; }
 .todo-panel__row[data-status="completed"] .todo-panel__mark { font-weight: 400; }
-.todo-panel__title { min-width: 0; overflow-wrap: anywhere; }
+.todo-panel__row[data-status="completed"] .todo-panel__title { text-decoration: line-through; }
+.todo-panel__title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.todo-panel__time {
+  flex: 0 0 auto; opacity: 0.55; font-size: 12px; padding-top: 1px;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
 .todo-panel__empty { opacity: 0.6; }
 `
 
 type TodosStore = {
+  readonly list: () => TodoList
   readonly todos: () => TodoItem[]
   readonly refresh: () => Promise<boolean>
   readonly clear: () => Promise<void>
@@ -52,17 +61,18 @@ type TodosStore = {
 /** Reads the shared session list over RPC, retries while the server starts, and follows `todo.changed`. */
 function createTodos(sessionID: () => string | undefined): TodosStore {
   const ctx = usePlugin()
-  const [todos, setTodos] = createSignal<TodoItem[]>([])
+  const [list, setList] = createSignal<TodoList>({ todos: [] })
+  const todos = () => list().todos
 
   const refresh = async () => {
     const id = sessionID()
     if (!id) {
-      setTodos([])
+      setList({ todos: [] })
       return true
     }
     try {
-      const result = (await ctx.client.rpc(Todo).list({ sessionID: id })) as { todos: TodoItem[] }
-      setTodos(result.todos)
+      const result = (await ctx.client.rpc(Todo).list({ sessionID: id })) as TodoList
+      setList(result)
       return true
     } catch {
       return false
@@ -71,7 +81,7 @@ function createTodos(sessionID: () => string | undefined): TodosStore {
 
   createEffect(() => {
     const id = sessionID()
-    setTodos([])
+    setList({ todos: [] })
     if (!id) return
 
     let live = true
@@ -111,7 +121,7 @@ function createTodos(sessionID: () => string | undefined): TodosStore {
     await refresh()
   }
 
-  return { todos, refresh, clear }
+  return { list, todos, refresh, clear }
 }
 
 /** Side panel opened by `/todos`, equivalent to the TUI panel. */
@@ -120,6 +130,20 @@ function TodoPanel(props: { readonly session: MountedSession }) {
   const store = createTodos(() => props.session.id)
   const done = () => store.todos().filter((todo) => todo.status === "completed").length
   const dark = () => ctx.appearance.mode() === "dark"
+  const running = createMemo(() => {
+    const current = store.list()
+    return current.startedAt !== undefined && current.completedAt === undefined
+  })
+  const now = createNow(running)
+  const totalLabel = () => {
+    const ms = listElapsed(store.list(), now())
+    return ms === undefined ? undefined : formatDuration(ms)
+  }
+  const timeLabel = (todo: TodoItem) => {
+    const ms = elapsed(todo, now())
+    if (ms !== undefined) return formatDuration(ms)
+    return todo.status === "completed" ? "—" : undefined
+  }
 
   const markColor = (status: TodoStatus) => {
     if (status === "completed") return dark() ? "#3fb950" : "#1a7f37"
@@ -131,6 +155,9 @@ function TodoPanel(props: { readonly session: MountedSession }) {
     <div class="todo-panel">
       <div class="todo-panel__header">
         <span>{`${ctx.t("panel.title")} ${done()}/${store.todos().length}`}</span>
+        <Show when={totalLabel()}>
+          {(label) => <span class="todo-panel__total">{label()}</span>}
+        </Show>
         <button
           type="button"
           class="todo-panel__clear"
@@ -151,6 +178,9 @@ function TodoPanel(props: { readonly session: MountedSession }) {
                 {MARK[todo.status]}
               </span>
               <span class="todo-panel__title">{todo.title}</span>
+              <Show when={timeLabel(todo)}>
+                {(label) => <span class="todo-panel__time">{label()}</span>}
+              </Show>
             </div>
           )}
         </For>

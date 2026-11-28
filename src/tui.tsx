@@ -1,8 +1,10 @@
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
+import { createNow } from "./clock.js"
 import { Todo } from "./rpc.js"
-import type { TodoItem, TodoStatus } from "./types.js"
+import { elapsed, formatDuration, listElapsed } from "./time.js"
+import type { TodoItem, TodoList, TodoStatus } from "./types.js"
 
 const MARK: Record<TodoStatus, string> = {
   pending: "•",
@@ -12,8 +14,11 @@ const MARK: Record<TodoStatus, string> = {
 
 const RETRY_MS = 250
 const MAX_RETRIES = 40
+/** OpenTUI text attribute bit for strikethrough (kept local to avoid loading a second core copy). */
+const STRIKETHROUGH = 128
 
 type TodosStore = {
+  readonly list: () => TodoList
   readonly todos: () => TodoItem[]
   readonly refresh: () => Promise<boolean>
   readonly clear: () => Promise<void>
@@ -22,19 +27,20 @@ type TodosStore = {
 /** Reads the list over RPC, retries while the server part is still loading, and follows changes. */
 function createTodos(sessionID: () => string | undefined): TodosStore {
   const context = usePlugin()
-  const [todos, setTodos] = createSignal<TodoItem[]>([])
+  const [list, setList] = createSignal<TodoList>({ todos: [] })
+  const todos = () => list().todos
   const options = () => ({ location: context.location ?? context.data.location.default() })
   const client = () => context.client.rpc(Todo)
 
   const refresh = async () => {
     const id = sessionID()
     if (!id) {
-      setTodos([])
+      setList({ todos: [] })
       return true
     }
     try {
-      const result = (await client().list({ sessionID: id }, options())) as { todos: TodoItem[] }
-      setTodos(result.todos)
+      const result = (await client().list({ sessionID: id }, options())) as TodoList
+      setList(result)
       return true
     } catch {
       return false
@@ -43,7 +49,7 @@ function createTodos(sessionID: () => string | undefined): TodosStore {
 
   createEffect(() => {
     sessionID()
-    setTodos([])
+    setList({ todos: [] })
 
     let live = true
     let attempts = 0
@@ -81,7 +87,7 @@ function createTodos(sessionID: () => string | undefined): TodosStore {
     await refresh()
   }
 
-  return { todos, refresh, clear }
+  return { list, todos, refresh, clear }
 }
 
 function todoColor(context: ReturnType<typeof usePlugin>, status: TodoStatus) {
@@ -96,17 +102,34 @@ function markerColor(context: ReturnType<typeof usePlugin>, status: TodoStatus) 
   return context.theme.text.muted
 }
 
-/** One line of the list: a colored status glyph in its own gutter, title wraps under itself. */
-function TodoLine(props: { todo: TodoItem }) {
+/** One line of the list: status glyph, title, and elapsed time aligned on the right. */
+function TodoLine(props: { todo: TodoItem; now: number }) {
   const context = usePlugin()
+  const label = () => {
+    const ms = elapsed(props.todo, props.now)
+    if (ms !== undefined) return formatDuration(ms)
+    return props.todo.status === "completed" ? "—" : undefined
+  }
+
   return (
     <box flexDirection="row">
       <text fg={markerColor(context, props.todo.status)}>{`${MARK[props.todo.status]} `}</text>
       <box flexGrow={1} flexShrink={1} minWidth={0}>
-        <text fg={todoColor(context, props.todo.status)} wrapMode="word">
+        <text
+          fg={todoColor(context, props.todo.status)}
+          attributes={props.todo.status === "completed" ? STRIKETHROUGH : undefined}
+          wrapMode="word"
+        >
           {props.todo.title}
         </text>
       </box>
+      <Show when={label()}>
+        {(value) => (
+          <box flexShrink={0} paddingLeft={1}>
+            <text fg={context.theme.text.muted}>{value()}</text>
+          </box>
+        )}
+      </Show>
     </box>
   )
 }
@@ -116,14 +139,21 @@ function TodoSidebar(props: { sessionID: string }) {
   const context = usePlugin()
   const store = createTodos(() => props.sessionID)
   const done = () => store.todos().filter((todo) => todo.status === "completed").length
+  const running = createMemo(() => {
+    const current = store.list()
+    return current.startedAt !== undefined && current.completedAt === undefined
+  })
+  const now = createNow(running)
+  const header = () => {
+    const total = listElapsed(store.list(), now())
+    return `Todos ${done()}/${store.todos().length}${total === undefined ? "" : ` · ${formatDuration(total)}`}`
+  }
 
   return (
     <Show when={store.todos().length > 0}>
       <box flexDirection="column" paddingTop={1}>
-        <text fg={context.theme.text.base}>{`Todos ${done()}/${store.todos().length}`}</text>
-        <For each={store.todos()}>
-          {(todo) => <TodoLine todo={todo} />}
-        </For>
+        <text fg={context.theme.text.base}>{header()}</text>
+        <For each={store.todos()}>{(todo) => <TodoLine todo={todo} now={now()} />}</For>
       </box>
     </Show>
   )
@@ -133,6 +163,16 @@ function TodoSidebar(props: { sessionID: string }) {
 function TodoPanel(props: { panel: PanelInput }) {
   const context = usePlugin()
   const store = createTodos(() => props.panel.sessionID)
+  const done = () => store.todos().filter((todo) => todo.status === "completed").length
+  const running = createMemo(() => {
+    const current = store.list()
+    return current.startedAt !== undefined && current.completedAt === undefined
+  })
+  const now = createNow(running)
+  const header = () => {
+    const total = listElapsed(store.list(), now())
+    return `Todos da sessão · ${done()}/${store.todos().length}${total === undefined ? "" : ` · ${formatDuration(total)}`}`
+  }
 
   context.keymap.layer(() => ({
     commands: [
@@ -159,13 +199,12 @@ function TodoPanel(props: { panel: PanelInput }) {
 
   return (
     <box flexDirection="column" paddingLeft={1} paddingRight={1}>
-      <text fg={context.theme.text.base}>Todos da sessão · c limpa · Esc fecha</text>
+      <text fg={context.theme.text.base}>{header()}</text>
+      <text fg={context.theme.text.muted}>c limpa · Esc fecha</text>
       <Show when={store.todos().length === 0}>
         <text fg={context.theme.text.muted}>Nenhuma tarefa. O agente cria com a ferramenta todo_write.</text>
       </Show>
-      <For each={store.todos()}>
-        {(todo) => <TodoLine todo={todo} />}
-      </For>
+      <For each={store.todos()}>{(todo) => <TodoLine todo={todo} now={now()} />}</For>
     </box>
   )
 }

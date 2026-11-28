@@ -1,20 +1,23 @@
 import { Plugin } from "@opencode/plugin"
 import { Todo } from "./rpc.js"
-import type { TodoItem, TodoStatus } from "./types.js"
-
-const STATUSES: readonly TodoStatus[] = ["pending", "in_progress", "completed"]
-const MAX_ITEMS = 50
+import { STATUSES, advanceCycle, normalize, render } from "./todos.js"
+import type { TodoList, TodoStatus } from "./types.js"
 
 const key = (sessionID: string) => `todos/${sessionID}`
 
-async function read(ctx: Plugin.Context, sessionID: string): Promise<TodoItem[]> {
+async function read(ctx: Plugin.Context, sessionID: string): Promise<TodoList> {
   const stored = await ctx.storage.get(key(sessionID))
-  if (!stored || typeof stored !== "object" || !Array.isArray((stored as { todos?: unknown }).todos)) return []
-  return (stored as { todos: TodoItem[] }).todos
+  if (!stored || typeof stored !== "object") return { todos: [] }
+  const { todos, startedAt, completedAt } = stored as Partial<TodoList>
+  if (!Array.isArray(todos)) return { todos: [] }
+  const list: TodoList = { todos }
+  if (typeof startedAt === "number") list.startedAt = startedAt
+  if (typeof completedAt === "number") list.completedAt = completedAt
+  return list
 }
 
-async function write(ctx: Plugin.Context, sessionID: string, todos: TodoItem[]) {
-  await ctx.storage.set(key(sessionID), { todos })
+async function write(ctx: Plugin.Context, sessionID: string, list: TodoList) {
+  await ctx.storage.set(key(sessionID), list)
 }
 
 /** Todos live on the session the user is watching, even when a subagent writes them. */
@@ -28,37 +31,18 @@ async function rootSession(ctx: Plugin.Context, sessionID: string): Promise<stri
   return id
 }
 
-function normalize(input: readonly { title: string; status: TodoStatus }[], previous: TodoItem[]): TodoItem[] {
-  const ids = new Map(previous.map((todo) => [todo.title.toLowerCase(), todo.id]))
-  return input
-    .map((todo) => ({ title: todo.title.trim(), status: todo.status }))
-    .filter((todo) => todo.title.length > 0 && STATUSES.includes(todo.status))
-    .slice(0, MAX_ITEMS)
-    .map((todo) => ({ id: ids.get(todo.title.toLowerCase()) ?? crypto.randomUUID(), ...todo }))
-}
-
-function render(todos: TodoItem[]): string {
-  if (todos.length === 0) return "The todo list is empty."
-  const done = todos.filter((todo) => todo.status === "completed").length
-  const lines = todos.map((todo) => {
-    const mark = todo.status === "completed" ? "[x]" : todo.status === "in_progress" ? "[~]" : "[ ]"
-    return `${mark} ${todo.title}`
-  })
-  return `Todos (${done}/${todos.length}):\n${lines.join("\n")}`
-}
-
 export default Plugin.define({
   id: "todo",
   async setup(ctx) {
     const rpc = await ctx.rpc.register(Todo, {
       list: async (input) => {
         const { sessionID } = input as { sessionID: string }
-        return { todos: await read(ctx, await rootSession(ctx, sessionID)) }
+        return await read(ctx, await rootSession(ctx, sessionID))
       },
       clear: async (input) => {
         const { sessionID } = input as { sessionID: string }
         const root = await rootSession(ctx, sessionID)
-        await write(ctx, root, [])
+        await write(ctx, root, { todos: [] })
         await rpc.events.emit("changed", { sessionID: root })
         return {}
       },
@@ -71,9 +55,9 @@ export default Plugin.define({
     await ctx.session.hook("prompt", async (event) => {
       const sessionID = String(event.sessionID)
       if ((await rootSession(ctx, sessionID)) !== sessionID) return
-      const todos = await read(ctx, sessionID)
-      if (todos.length === 0 || todos.some((todo) => todo.status !== "completed")) return
-      await write(ctx, sessionID, [])
+      const list = await read(ctx, sessionID)
+      if (list.todos.length === 0 || list.todos.some((todo) => todo.status !== "completed")) return
+      await write(ctx, sessionID, { todos: [] })
       await changed(sessionID)
     })
 
@@ -86,7 +70,7 @@ export default Plugin.define({
       editor.add({
         name: "write",
         description:
-          "Replace the todo list for this session. Always send the complete list, not just the changes, and keep completed items with status \"completed\" so the user sees progress. Mark the item being worked on as \"in_progress\".",
+          "Replace the todo list for this session. Always send the complete list, not just the changes, and keep completed items with status \"completed\" so the user sees progress. Mark the task you are working on as \"in_progress\" and move it to \"completed\" as soon as it is done — completing several tasks in one update leaves their durations unmeasured.",
         input: {
           type: "object",
           properties: {
@@ -110,10 +94,12 @@ export default Plugin.define({
         execute: async (input, context) => {
           const { todos } = input as { todos: { title: string; status: TodoStatus }[] }
           const sessionID = await rootSession(ctx, String(context.sessionID))
-          const next = normalize(todos, await read(ctx, sessionID))
-          await write(ctx, sessionID, next)
+          const now = Date.now()
+          const previous = await read(ctx, sessionID)
+          const normalized = normalize(todos, previous.todos, now)
+          await write(ctx, sessionID, advanceCycle(previous, normalized, now))
           await changed(sessionID)
-          return { content: render(next) }
+          return { content: render(normalized) }
         },
       })
 
@@ -122,9 +108,10 @@ export default Plugin.define({
         description: "Read the todo list for this session.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { namespace: "todo", codemode: true },
-        execute: async (_input, context) => ({
-          content: render(await read(ctx, await rootSession(ctx, String(context.sessionID)))),
-        }),
+        execute: async (_input, context) => {
+          const list = await read(ctx, await rootSession(ctx, String(context.sessionID)))
+          return { content: render(list.todos) }
+        },
       })
     })
   },

@@ -11,6 +11,7 @@ Plugin do [OpenCode](https://opencode.ai) com lista de tarefas por sessão. O ag
 - Lista por sessão, persistida no storage do OpenCode.
 - Subagentes atualizam a lista da sessão raiz.
 - Atualização em tempo real por RPC.
+- Cronômetro por tarefa: conta em tempo real enquanto está `in_progress` e congela a duração ao concluir.
 - Ícones e cores por status, com alinhamento nas quebras de linha.
 - Painel `/todos` para consultar e limpar a lista.
 - Painel lateral também no OpenCode Desktop (mesma lista, sincronizada por RPC).
@@ -59,15 +60,29 @@ O agente mantém a lista automaticamente durante o trabalho. Você também pode:
 | --- | --- | --- |
 | `pending` | `•` | Marcador neutro, texto normal |
 | `in_progress` | `▸` | Marcador e texto na cor de aviso do tema |
-| `completed` | `✓` | Marcador na cor de sucesso, texto atenuado |
+| `completed` | `✓` | Marcador na cor de sucesso, texto atenuado e riscado |
 
 Textos longos quebram abaixo do título, sem voltar para a coluna do ícone.
+
+### Tempo
+
+Cada item mostra o tempo medido à direita:
+
+- `in_progress` soma em tempo real, segundo a segundo (`12m 05s`).
+- `completed` congela a duração final; a hora de término fica gravada em `completedAt`.
+- Tarefas concluídas sem passar por `in_progress` (ou várias de uma vez) não têm como ser medidas e aparecem como `—`.
+- Reabrir uma tarefa retoma a contagem de onde parou.
+
+O total no cabeçalho é o relógio da lista: começa quando o primeiro item entra na lista e congela quando o último é concluído. É o tempo decorrido (inclui intervalos entre tarefas), não a soma das durações individuais. Se um novo item for adicionado depois, o mesmo relógio volta a correr.
+
+Para o tempo por tarefa sair certo, o agente precisa marcar cada tarefa como `in_progress` ao começar e `completed` ao terminar, uma de cada vez.
 
 ## Comportamento
 
 - Os dados ficam em `todos/<sessionID>` e sobrevivem a reinícios.
 - Quando um subagente escreve, a lista é gravada na sessão raiz para aparecer na sidebar principal.
 - Itens com o mesmo título mantêm o `id` entre atualizações.
+- O tempo de cada item (`createdAt`, `startedAt`, `completedAt`, `durationMs`) e a janela total da lista (os `startedAt`/`completedAt` do topo) são gravados junto com a lista e sobrevivem a reinícios.
 - Quando todos os itens estão concluídos, o próximo prompt limpa a lista para refletir apenas a tarefa atual.
 - A TUI lê por RPC (`todo.list`) e escuta o evento `todo.changed`.
 
@@ -96,6 +111,9 @@ Lê a lista atual da sessão.
 | Arquivo | Responsabilidade |
 | --- | --- |
 | `src/rpc.ts` | Contrato RPC: `todo.list`, `todo.clear` e evento `todo.changed` |
+| `src/todos.ts` | Normalização da lista e registro de início, fim e duração |
+| `src/time.ts` | Cálculo do tempo decorrido e formatação da duração |
+| `src/clock.ts` | Relógio de um segundo usado pela TUI e pelo Desktop |
 | `src/index.ts` | Ferramentas, storage, RPC e limpeza automática |
 | `src/tui.tsx` | Bloco na sidebar e painel `/todos` da TUI |
 | `src/gui.tsx` | Painel lateral e comando `/todos` no Desktop |
